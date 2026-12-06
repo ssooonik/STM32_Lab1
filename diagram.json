@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "author": "Sofiia Kovalenko",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-st-nucleo-c031c6",
+      "id": "stm",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-potentiometer",
+      "id": "pot",
+      "top": 150,
+      "left": 300,
+      "attrs": {
+        "value": "512"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn",
+      "top": 280,
+      "left": 300,
+      "attrs": {
+        "color": "blue"
+      }
+    },
+    {
+      "type": "wokwi-logic-analyzer",
+      "id": "logic",
+      "top": 400,
+      "left": 300,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led_pwm",
+      "top": 100,
+      "left": 450,
+      "attrs": {
+        "color": "yellow"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "r_led",
+      "top": 170,
+      "left": 450,
+      "attrs": {
+        "value": "220"
+      }
+    }
+  ],
+  "connections": [
+    [
+      "stm:3V3.2",
+      "pot:VCC",
+      "red",
+      []
+    ],
+    [
+      "stm:GND.5",
+      "pot:GND",
+      "black",
+      []
+    ],
+    [
+      "stm:A0",
+      "pot:SIG",
+      "orange",
+      []
+    ],
+    [
+      "stm:PC13",
+      "btn:1.l",
+      "purple",
+      []
+    ],
+    [
+      "stm:GND.5",
+      "btn:2.l",
+      "black",
+      []
+    ],
+    [
+      "stm:GND.5",
+      "logic:GND",
+      "black",
+      []
+    ],
+    [
+      "stm:PA2",
+      "$serialMonitor:RX",
+      "",
+      []
+    ],
+    [
+      "stm:PA3",
+      "$serialMonitor:TX",
+      "",
+      []
+    ],
+    [
+      "stm:PA6",
+      "r_led:1",
+      "orange",
+      []
+    ],
+    [
+      "r_led:2",
+      "led_pwm:A",
+      "orange",
+      []
+    ],
+    [
+      "led_pwm:C",
+      "stm:GND.5",
+      "black",
+      []
+    ],
+    [
+      "stm:PA6",
+      "logic:D0",
+      "blue",
+      []
+    ],
+    [
+      "stm:PC13",
+      "logic:D1",
+      "green",
+      []
+    ]
+  ],
+  "dependencies": {}
+}

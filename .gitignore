@@ -1,0 +1,13 @@
+.DS_Store
+*.bak
+*.log
+*.o
+*.d
+*.lst
+*.map
+__pycache__/
+.vscode/
+firmware/
+firmware_c0/build/
+main_c0_backup.c
+wokwi.vcd

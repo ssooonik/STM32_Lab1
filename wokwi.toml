@@ -1,0 +1,5 @@
+[wokwi]
+version = 1
+firmware = "firmware_c0/build/firmware_c0.hex"
+elf = "firmware_c0/build/firmware_c0.elf"
+vcdFile = "wokwi.vcd"
