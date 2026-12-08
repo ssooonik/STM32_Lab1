@@ -26,3 +26,18 @@ jobs:
         run: docker build -t stm32-lab2 -f docker/Dockerfile .
       - name: Build firmware in Docker
         run: docker run --rm -v "$PWD:/project" stm32-lab2 make build
+
+  signal-analysis:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install signal analyzer
+        run: sudo apt-get update && sudo apt-get install -y sigrok-cli
+      - name: Decode UART
+        run: |
+          sigrok-cli -i docs/captures/lab2_signals.vcd \
+            -P uart:rx=D2:baudrate=57600 > uart-analysis.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uart-analysis
+          path: uart-analysis.txt
