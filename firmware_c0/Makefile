@@ -37,6 +37,8 @@ BUILD_DIR = build
 # C sources
 C_SOURCES =  \
 Core/Src/main.c \
+App/light_logic.c \
+Platform/light_adc.c \
 Core/Src/stm32c0xx_it.c \
 Core/Src/stm32c0xx_hal_msp.c \
 Drivers/BSP/STM32C0xx_Nucleo/stm32c0xx_nucleo.c \

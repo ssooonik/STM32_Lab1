@@ -24,6 +24,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "../../App/light_logic.h"
+#include "../../Platform/light_adc.h"
 
 /* USER CODE END Includes */
 
@@ -167,12 +169,14 @@ int main(void)
 
   /* USER CODE BEGIN BSP */
   light_pwm_init();
+  light_adc_init();
 
 
   BSP_LED_Off(LED_GREEN);
   printf("\r\nHello from STM32\r\n");
   printf("Smart Light Monitor v2.0\r\n");
   printf("Mode: AUTO\r\n");
+  printf("SELFTEST|ADC=%s|PWM=STARTED|UART=OK|BUTTON=READY\r\n", light_adc_read(&hadc1, &adc) ? "OK" : "FAIL");
   last_tick = HAL_GetTick();
 
 /* USER CODE END BSP */
@@ -189,7 +193,7 @@ int main(void)
       BspButtonState = BUTTON_RELEASED;
       /* -- Sample board code to toggle leds ---- */
       static uint32_t last_button = 0;
-      if (HAL_GetTick() - last_button < 200)
+      if (!light_button_ready(HAL_GetTick(), last_button))
           continue;
       last_button = HAL_GetTick();
       mode = !mode;
@@ -211,19 +215,12 @@ int main(void)
         last_tick = HAL_GetTick();
         ticks++;
 
-        if (HAL_ADC_Start(&hadc1) == HAL_OK)
-        {
-            if (HAL_ADC_PollForConversion(
-                &hadc1, 100) == HAL_OK)
-            {
-                adc = HAL_ADC_GetValue(&hadc1);
-            }
-            HAL_ADC_Stop(&hadc1);
+        if (!light_adc_read(&hadc1, &adc)) {
+            printf("ERROR|ADC|READ_FAILED\r\n");
+            continue;
         }
-
-
-        uint32_t duty = mode ? 500 :
-            (adc * 1000UL) / 4095UL;
+        uint32_t duty = light_duty(adc, mode);
+        printf("ADC_MV: %lu\r\n", (unsigned long)light_mv(adc));
 
         __HAL_TIM_SET_COMPARE(
             &htim3, TIM_CHANNEL_1, duty);
