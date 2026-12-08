@@ -17,3 +17,12 @@ jobs:
         run: make test
       - name: Build firmware
         run: make build
+
+  docker-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t stm32-lab2 -f docker/Dockerfile .
+      - name: Build firmware in Docker
+        run: docker run --rm -v "$PWD:/project" stm32-lab2 make build
