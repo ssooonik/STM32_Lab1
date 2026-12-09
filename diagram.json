@@ -132,6 +132,18 @@
       "logic:D1",
       "green",
       []
+    ],
+    [
+      "stm:PA2",
+      "logic:D2",
+      "yellow",
+      []
+    ],
+    [
+      "stm:PA7",
+      "logic:D3",
+      "purple",
+      []
     ]
   ],
   "dependencies": {}
