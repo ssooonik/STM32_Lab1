@@ -1,0 +1,2 @@
+   text	   data	    bss	    dec	    hex	filename
+  17360	    116	   3512	  20988	   51fc	firmware_c0/build/firmware_c0.elf

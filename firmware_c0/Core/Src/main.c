@@ -72,6 +72,60 @@ static void MX_I2C1_Init(void);
 /* USER CODE BEGIN 0 */
 
 static TIM_HandleTypeDef htim3;
+/* TIM14 at 10 kHz: 100 us resolution, extended by sampling in loop. */
+static uint16_t prev_counter;
+static uint32_t clock_us;
+static uint32_t now_us(void) {
+    uint32_t irq=__get_PRIMASK(); __disable_irq();
+    uint16_t n=(uint16_t)TIM14->CNT;
+    clock_us += (uint32_t)(uint16_t)(n-prev_counter)*100u;
+    prev_counter=n; uint32_t result=clock_us;
+    __set_PRIMASK(irq); return result;
+}
+static void perf_init(void) {
+    __HAL_RCC_TIM14_CLK_ENABLE();
+    TIM14->PSC=SystemCoreClock/10000u-1u; TIM14->ARR=65535;
+    TIM14->EGR=TIM_EGR_UG; TIM14->CR1=TIM_CR1_CEN;
+    prev_counter=(uint16_t)TIM14->CNT;
+    GPIO_InitTypeDef g={0}; g.Pin=GPIO_PIN_5; g.Mode=GPIO_MODE_OUTPUT_PP;
+    HAL_GPIO_Init(GPIOB,&g);
+}
+typedef struct { uint32_t n,min,max; uint64_t sum; } stat_t;
+static stat_t st[6];
+static const char *names[]={"adc","button","uart","loop","latency","adc_interval"};
+static void add(unsigned i,uint32_t v) {
+    stat_t *a=&st[i]; if(!a->n || v<a->min)a->min=v;
+    if(v>a->max)a->max=v; a->n++; a->sum+=v;
+}
+static volatile uint32_t event_us, dropped;
+static volatile uint8_t pending, ready;
+static uint32_t missed, busy, start_us, last_adc, last_btn, last_long;
+static uint32_t rejected, accepted, rx_overrun, adc_errors;
+static uint8_t scenario=1, seen_btn;
+static uint32_t long_bytes=1024;
+static char payload[1024];
+extern uint32_t _estack, _Min_Stack_Size;
+static void stack_paint(void) {
+    volatile uint32_t *p=(uint32_t*)((uintptr_t)&_estack-(uintptr_t)&_Min_Stack_Size);
+    uintptr_t sp=__get_MSP();
+    while((uintptr_t)p+64u<sp)*p++=0xDEADBEEFu;
+}
+static unsigned stack_used(void) {
+    volatile uint32_t *p=(uint32_t*)((uintptr_t)&_estack-(uintptr_t)&_Min_Stack_Size);
+    while(p<&_estack && *p==0xDEADBEEFu)p++;
+    return (unsigned)((uintptr_t)&_estack-(uintptr_t)p);
+}
+static void reset_stats(void) {
+    memset(st,0,sizeof st); missed=busy=accepted=rejected=rx_overrun=adc_errors=0;
+    uint32_t irq=__get_PRIMASK(); __disable_irq(); dropped=0; pending=0; __set_PRIMASK(irq);
+    start_us=now_us(); last_adc=start_us; last_long=start_us;
+}
+static void report(void) {
+    uint32_t elapsed=now_us()-start_us;
+    printf("SUMMARY S=%u elapsed_us=%lu busy_us=%lu missed=%lu accepted=%lu rejected=%lu dropped=%lu rx_overrun=%lu adc_errors=%lu stack=%u\r\n",scenario,(unsigned long)elapsed,(unsigned long)busy,(unsigned long)missed,(unsigned long)accepted,(unsigned long)rejected,(unsigned long)dropped,(unsigned long)rx_overrun,(unsigned long)adc_errors,stack_used());
+    for(unsigned i=0;i<6;i++) if(st[i].n) printf("STAT name=%s n=%lu min_us=%lu avg_us=%lu max_us=%lu\r\n",names[i],(unsigned long)st[i].n,(unsigned long)st[i].min,(unsigned long)(st[i].sum/st[i].n),(unsigned long)st[i].max);
+}
+
 
 static void light_pwm_init(void)
 {
@@ -129,6 +183,7 @@ int main(void)
   /* MCU Configuration--------------------------------------------------------*/
 
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  stack_paint();
   HAL_Init();
 
   /* USER CODE BEGIN Init */
@@ -177,7 +232,9 @@ int main(void)
   printf("Smart Light Monitor v2.0\r\n");
   printf("Mode: AUTO\r\n");
   printf("SELFTEST|ADC=%s|PWM=STARTED|UART=OK|BUTTON=READY\r\n", light_adc_read(&hadc1, &adc) ? "OK" : "FAIL");
-  last_tick = HAL_GetTick();
+  perf_init(); ready=1; memset(payload,'X',sizeof payload); payload[sizeof payload-1]='\n';
+  reset_stats(); last_tick = HAL_GetTick();
+  printf("LAB3: 1/2/3 scenario, p stats, +/- load\r\n");
 
 /* USER CODE END BSP */
 
@@ -186,57 +243,61 @@ int main(void)
   while (1)
   {
 
-    /* -- Sample board code for User push-button in interrupt mode ---- */
-    if (BspButtonState == BUTTON_PRESSED)
-    {
-      /* Update button state */
-      BspButtonState = BUTTON_RELEASED;
-      /* -- Sample board code to toggle leds ---- */
-      static uint32_t last_button = 0;
-      if (!light_button_ready(HAL_GetTick(), last_button))
-          continue;
-      last_button = HAL_GetTick();
-      mode = !mode;
-      if (mode)
-          BSP_LED_On(LED_GREEN);
-      else
-          BSP_LED_Off(LED_GREEN);
-
-      printf("Mode changed: %s\r\n",
-          mode ? "MANUAL" : "AUTO");
-      /* ..... Perform your action ..... */
+    uint32_t loop=now_us(), t, n;
+    uint32_t irq=__get_PRIMASK(); __disable_irq();
+    uint8_t got=pending; uint32_t ev=event_us; pending=0; __set_PRIMASK(irq);
+    if(got) {
+        t=now_us();
+        if(!seen_btn || light_button_ready(HAL_GetTick(),last_btn)) {
+            seen_btn=1; last_btn=HAL_GetTick(); accepted++;
+            GPIOB->BSRR=GPIO_PIN_5; add(4,t-ev);
+            mode=!mode; __HAL_TIM_SET_COMPARE(&htim3,TIM_CHANNEL_1,light_duty(adc,mode));
+            if(mode) BSP_LED_On(LED_GREEN); else BSP_LED_Off(LED_GREEN);
+            GPIOB->BSRR=(uint32_t)GPIO_PIN_5<<16;
+        } else rejected++;
+        n=now_us()-t; add(1,n); busy+=n;
+    }
+    t=now_us();
+    if(t-last_adc>=20000u) {
+        uint32_t dt=t-last_adc; add(5,dt); missed+=dt/20000u-1u; last_adc=t;
+        if(light_adc_read(&hadc1,&adc)) __HAL_TIM_SET_COMPARE(&htim3,TIM_CHANNEL_1,light_duty(adc,mode)); else adc_errors++;
+        n=now_us()-t; add(0,n); busy+=n;
+    }
+    t=now_us();
+    if(HAL_GetTick()-last_tick>=1000u) {
+        last_tick=HAL_GetTick();
+        printf("Tick: %lu | Mode: %s | ADC: %lu | PWM: %lu%%\r\n",(unsigned long)++ticks,mode?"MANUAL":"AUTO",(unsigned long)adc,(unsigned long)(light_duty(adc,mode)/10));
+        n=now_us()-t; add(2,n); busy+=n;
+    }
+    t=now_us();
+    if(scenario==3 && t-last_long>=500000u) {
+        last_long=t; HAL_UART_Transmit(&hcom_uart[COM1],(uint8_t*)payload,long_bytes,200);
+        n=now_us()-t; add(2,n); busy+=n;
+    }
+    if(USART2->ISR & USART_ISR_ORE) {rx_overrun++; USART2->ICR=USART_ICR_ORECF;}
+    if(USART2->ISR & USART_ISR_RXNE_RXFNE) {
+        char c=(char)USART2->RDR;
+        if(c>='1' && c<='3') {scenario=(uint8_t)(c-'0'); reset_stats(); printf("SCENARIO %u\r\n",scenario);}
+        else if(c=='p') report();
+        else if(c=='-' && long_bytes>128) long_bytes/=2;
+        else if(c=='+' && long_bytes<1024) long_bytes*=2;
     }
 
-    /* USER CODE END WHILE */
+    add(3,now_us()-loop);
 
-    /* USER CODE BEGIN 3 */
-    if (HAL_GetTick() - last_tick >= 1000)
-    {
-        last_tick = HAL_GetTick();
-        ticks++;
-
-        if (!light_adc_read(&hadc1, &adc)) {
-            printf("ERROR|ADC|READ_FAILED\r\n");
-            continue;
+    static uint8_t auto_done = 0;
+    if (!auto_done && now_us()-start_us >= 60000000u) {
+        report();
+        if (scenario < 3) {
+            scenario++;
+            printf("\r\n=== START S%u ===\r\n", scenario);
+            reset_stats();
+        } else {
+            auto_done = 1;
+            scenario = 1;
+            printf("\r\n=== ALL TESTS COMPLETE ===\r\n");
         }
-        uint32_t duty = light_duty(adc, mode);
-        printf("ADC_MV: %lu\r\n", (unsigned long)light_mv(adc));
-
-        __HAL_TIM_SET_COMPARE(
-            &htim3, TIM_CHANNEL_1, duty);
-
-        printf("PWM: %lu%%\r\n",
-            (unsigned long)(duty / 10));
-
-        printf("Tick: %lu | Mode: %s | ADC: %lu\r\n",
-            (unsigned long)ticks,
-            mode ? "MANUAL" : "AUTO",
-            (unsigned long)adc);
-
-
     }
-
-    HAL_Delay(10);
 
   }
   /* USER CODE END 3 */
@@ -420,7 +481,7 @@ void BSP_PB_Callback(Button_TypeDef Button)
 {
   if (Button == BUTTON_USER)
   {
-    BspButtonState = BUTTON_PRESSED;
+    if(ready) { if(pending) dropped++; else {event_us=now_us(); pending=1;} }
   }
 }
 

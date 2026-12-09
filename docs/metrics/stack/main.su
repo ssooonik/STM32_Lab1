@@ -1,0 +1,14 @@
+Core/Src/main.c:78:17:now_us	8	static
+Core/Src/main.c:96:13:add	16	static
+Core/Src/main.c:108:13:stack_paint	0	static
+Core/Src/main.c:113:17:stack_used	0	static
+Core/Src/main.c:454:13:MX_GPIO_Init	16	static
+Core/Src/main.c:123:13:report	80	static
+Core/Src/main.c:118:13:reset_stats	8	static
+Core/Src/main.c:85:13:perf_init	40	static
+Core/Src/main.c:480:6:BSP_PB_Callback	8	static
+Core/Src/main.c:492:6:Error_Handler	0	static
+Core/Src/main.c:349:13:MX_ADC1_Init	24	static
+Core/Src/main.c:130:13:light_pwm_init	72	static
+Core/Src/main.c:310:6:SystemClock_Config	56	static
+Core/Src/main.c:176:5:main	40	static

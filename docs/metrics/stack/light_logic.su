@@ -1,0 +1,4 @@
+App/light_logic.c:2:17:clamp	0	static
+App/light_logic.c:3:10:light_duty	8	static
+App/light_logic.c:4:10:light_mv	8	static
+App/light_logic.c:5:5:light_button_ready	0	static

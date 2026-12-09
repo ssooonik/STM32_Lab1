@@ -144,6 +144,12 @@
       "logic:D3",
       "purple",
       []
+    ],
+    [
+      "stm:PB5",
+      "logic:D4",
+      "orange",
+      []
     ]
   ],
   "dependencies": {}

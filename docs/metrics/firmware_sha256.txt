@@ -1,0 +1,1 @@
+55bcc956f300a8d7b19219d6d871c7784cc853415070d84a34d8bd23e3757e33  firmware_c0/build/firmware_c0.elf
