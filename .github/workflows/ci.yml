@@ -7,6 +7,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Install toolchain
         run: |
           sudo apt-get update
@@ -22,6 +24,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Build Docker image
         run: docker build -t stm32-lab2 -f docker/Dockerfile .
       - name: Build firmware in Docker
@@ -31,6 +35,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Install signal analyzer
         run: sudo apt-get update && sudo apt-get install -y sigrok-cli
       - name: Decode UART
