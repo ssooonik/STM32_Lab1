@@ -170,6 +170,22 @@ all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET
 #######################################
 # list of objects
 
+
+# LAB5 QP/C integration
+QPC_DIR = Middlewares/qpc
+
+C_SOURCES += $(QPC_DIR)/src/qf/qep_hsm.c
+C_SOURCES += $(QPC_DIR)/src/qf/qf_act.c
+C_SOURCES += $(QPC_DIR)/src/qf/qf_qeq.c
+C_SOURCES += $(QPC_DIR)/src/qf/qf_dyn.c
+C_SOURCES += $(QPC_DIR)/src/qf/qf_mem.c
+C_SOURCES += $(QPC_DIR)/src/qf/qf_ps.c
+C_SOURCES += $(QPC_DIR)/src/qf/qf_time.c
+C_SOURCES += $(QPC_DIR)/ports/freertos/qf_port.c
+
+C_INCLUDES += -I$(QPC_DIR)/include
+C_INCLUDES += -I$(QPC_DIR)/ports/freertos
+
 # FreeRTOS V11.1.0
 FREERTOS_DIR = Middlewares/FreeRTOS
 
