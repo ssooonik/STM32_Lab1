@@ -1,0 +1,3 @@
+[submodule "firmware_c0/Middlewares/FreeRTOS"]
+	path = firmware_c0/Middlewares/FreeRTOS
+	url = https://github.com/FreeRTOS/FreeRTOS-Kernel.git

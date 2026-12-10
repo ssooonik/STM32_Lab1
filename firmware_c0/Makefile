@@ -169,6 +169,20 @@ all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET
 # build the application
 #######################################
 # list of objects
+
+# FreeRTOS V11.1.0
+FREERTOS_DIR = Middlewares/FreeRTOS
+
+C_SOURCES += $(FREERTOS_DIR)/tasks.c
+C_SOURCES += $(FREERTOS_DIR)/queue.c
+C_SOURCES += $(FREERTOS_DIR)/list.c
+C_SOURCES += $(FREERTOS_DIR)/portable/GCC/ARM_CM0/port.c
+C_SOURCES += $(FREERTOS_DIR)/portable/GCC/ARM_CM0/portasm.c
+C_SOURCES += $(FREERTOS_DIR)/portable/MemMang/heap_4.c
+
+C_INCLUDES += -I$(FREERTOS_DIR)/include
+C_INCLUDES += -I$(FREERTOS_DIR)/portable/GCC/ARM_CM0
+
 OBJECTS = $(addprefix $(BUILD_DIR)/,$(notdir $(C_SOURCES:.c=.o)))
 vpath %.c $(sort $(dir $(C_SOURCES)))
 # list of ASM program objects

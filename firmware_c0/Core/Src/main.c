@@ -18,6 +18,9 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "queue.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -75,18 +78,43 @@ static TIM_HandleTypeDef htim3;
 /* TIM14 at 10 kHz: 100 us resolution, extended by sampling in loop. */
 static uint16_t prev_counter;
 static uint32_t clock_us;
+static uint32_t last_hal_ms;
+static uint32_t timer_corrections;
+static uint32_t invalid_samples;
+
 static uint32_t now_us(void) {
-    uint32_t irq=__get_PRIMASK(); __disable_irq();
-    uint16_t n=(uint16_t)TIM14->CNT;
-    clock_us += (uint32_t)(uint16_t)(n-prev_counter)*100u;
-    prev_counter=n; uint32_t result=clock_us;
-    __set_PRIMASK(irq); return result;
+    uint32_t irq = __get_PRIMASK();
+    __disable_irq();
+
+    uint32_t ms = HAL_GetTick();
+    uint16_t n = (uint16_t)TIM14->CNT;
+
+    uint32_t delta =
+        (uint32_t)(uint16_t)(n-prev_counter)*100u;
+
+    uint32_t expected = (ms-last_hal_ms)*1000u;
+
+    if (delta > expected + 2000u ||
+        expected > delta + 2000u) {
+        delta = expected;
+        timer_corrections++;
+    }
+
+    clock_us += delta;
+    prev_counter = n;
+    last_hal_ms = ms;
+
+    uint32_t result = clock_us;
+    __set_PRIMASK(irq);
+    return result;
 }
+
 static void perf_init(void) {
     __HAL_RCC_TIM14_CLK_ENABLE();
     TIM14->PSC=SystemCoreClock/10000u-1u; TIM14->ARR=65535;
     TIM14->EGR=TIM_EGR_UG; TIM14->CR1=TIM_CR1_CEN;
     prev_counter=(uint16_t)TIM14->CNT;
+    last_hal_ms=HAL_GetTick();
     GPIO_InitTypeDef g={0}; g.Pin=GPIO_PIN_5; g.Mode=GPIO_MODE_OUTPUT_PP;
     HAL_GPIO_Init(GPIOB,&g);
 }
@@ -95,10 +123,16 @@ static stat_t st[6];
 static const char *names[]={"adc","button","uart","loop","latency","adc_interval"};
 static void add(unsigned i,uint32_t v) {
     stat_t *a=&st[i]; if(!a->n || v<a->min)a->min=v;
-    if(v>a->max)a->max=v; a->n++; a->sum+=v;
+    if(v>a->max) a->max=v;
+    a->n++;
+    a->sum+=v;
 }
-static volatile uint32_t event_us, dropped;
-static volatile uint8_t pending, ready;
+static volatile uint32_t dropped;
+static QueueHandle_t buttonQueue;
+static volatile uint32_t last_isr_us;
+static volatile uint32_t bounce_filtered;
+static volatile uint8_t isr_seen;
+static volatile uint8_t ready;
 static uint32_t missed, busy, start_us, last_adc, last_btn, last_long;
 static uint32_t rejected, accepted, rx_overrun, adc_errors;
 static uint8_t scenario=1, seen_btn;
@@ -117,7 +151,7 @@ static unsigned stack_used(void) {
 }
 static void reset_stats(void) {
     memset(st,0,sizeof st); missed=busy=accepted=rejected=rx_overrun=adc_errors=0;
-    uint32_t irq=__get_PRIMASK(); __disable_irq(); dropped=0; pending=0; __set_PRIMASK(irq);
+    uint32_t irq=__get_PRIMASK(); __disable_irq(); dropped=0; bounce_filtered=0; __set_PRIMASK(irq);
     start_us=now_us(); last_adc=start_us; last_long=start_us;
 }
 static void report(void) {
@@ -173,6 +207,272 @@ static void light_pwm_init(void)
   * @brief  The application entry point.
   * @retval int
   */
+
+
+static TaskHandle_t adcTaskHandle;
+static TaskHandle_t buttonTaskHandle;
+static TaskHandle_t commandTaskHandle;
+static TaskHandle_t uartTaskHandle;
+
+static volatile uint8_t report_requested;
+static volatile uint8_t reset_requested;
+static volatile uint8_t auto_done;
+
+static void ButtonTask(void *argument)
+{
+    (void)argument;
+    ready = 1;
+
+    for (;;) {
+        uint32_t ev;
+        BaseType_t got = xQueueReceive(
+            buttonQueue, &ev, pdMS_TO_TICKS(10));
+
+        if (got) {
+            uint32_t t = now_us();
+
+            taskENTER_CRITICAL();
+
+            if (!seen_btn ||
+                light_button_ready(HAL_GetTick(), last_btn)) {
+
+                seen_btn = 1;
+                last_btn = HAL_GetTick();
+                accepted++;
+
+                GPIOB->BSRR = GPIO_PIN_5;
+                add(4, t - ev);
+
+                mode = !mode;
+
+                __HAL_TIM_SET_COMPARE(
+                    &htim3, TIM_CHANNEL_1,
+                    light_duty(adc, mode));
+
+                if (mode)
+                    BSP_LED_On(LED_GREEN);
+                else
+                    BSP_LED_Off(LED_GREEN);
+
+                GPIOB->BSRR =
+                    (uint32_t)GPIO_PIN_5 << 16;
+
+            } else {
+                rejected++;
+            }
+
+            uint32_t n = now_us() - t;
+            add(1, n);
+            busy += n;
+
+            taskEXIT_CRITICAL();
+        }
+
+
+    }
+}
+
+static void ADCTask(void *argument)
+{
+    (void)argument;
+    TickType_t wake = xTaskGetTickCount();
+
+    for (;;) {
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(20));
+
+        uint32_t t = now_us();
+        uint32_t value;
+        int ok = light_adc_read(&hadc1, &value);
+
+        taskENTER_CRITICAL();
+
+        uint32_t dt = t - last_adc;
+        add(5, dt);
+
+        if (dt >= 40000u)
+            missed += dt / 20000u - 1u;
+
+        last_adc = t;
+
+        if (ok) {
+            adc = value;
+
+            __HAL_TIM_SET_COMPARE(
+                &htim3, TIM_CHANNEL_1,
+                light_duty(adc, mode));
+        } else {
+            adc_errors++;
+        }
+
+        uint32_t n = now_us() - t;
+
+        if (n > 0x7FFFFFFFu) {
+            invalid_samples++;
+        } else {
+            add(0, n);
+            busy += n;
+        }
+
+        taskEXIT_CRITICAL();
+    }
+}
+
+static void CommandTask(void *argument)
+{
+    (void)argument;
+
+    for (;;) {
+        uint32_t t = now_us();
+
+        if (USART2->ISR & USART_ISR_ORE) {
+            rx_overrun++;
+            USART2->ICR = USART_ICR_ORECF;
+        }
+
+        while (USART2->ISR & USART_ISR_RXNE_RXFNE) {
+            char c = (char)USART2->RDR;
+
+            if (c >= '1' && c <= '3') {
+                reset_requested = (uint8_t)(c - '0');
+            } else if (c == 'p') {
+                report_requested = 1;
+            } else if (c == '-' && long_bytes > 128) {
+                long_bytes /= 2;
+            } else if (c == '+' && long_bytes < 1024) {
+                long_bytes *= 2;
+            }
+        }
+
+        taskENTER_CRITICAL();
+        add(3, now_us() - t);
+        taskEXIT_CRITICAL();
+
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
+static void UARTTask(void *argument)
+{
+    (void)argument;
+
+    for (;;) {
+        uint32_t t = now_us();
+
+        if (reset_requested) {
+            taskENTER_CRITICAL();
+            scenario = reset_requested;
+            reset_requested = 0;
+            reset_stats();
+            taskEXIT_CRITICAL();
+
+            printf("SCENARIO %u\r\n", scenario);
+        }
+
+        if (HAL_GetTick() - last_tick >= 1000u) {
+            last_tick = HAL_GetTick();
+
+            uint32_t a = adc;
+            uint8_t m = mode;
+
+            printf("Tick: %lu | Mode: %s | ADC: %lu | PWM: %lu%%\r\n",
+                (unsigned long)++ticks,
+                m ? "MANUAL" : "AUTO",
+                (unsigned long)a,
+                (unsigned long)(light_duty(a,m)/10));
+
+            uint32_t n = now_us() - t;
+
+            taskENTER_CRITICAL();
+            add(2, n);
+            busy += n;
+            taskEXIT_CRITICAL();
+        }
+
+        t = now_us();
+
+        if (scenario == 3 && t - last_long >= 500000u) {
+            last_long = t;
+
+            HAL_UART_Transmit(
+                &hcom_uart[COM1],
+                (uint8_t*)payload,
+                long_bytes, 200);
+
+            uint32_t n = now_us() - t;
+
+            taskENTER_CRITICAL();
+            add(2, n);
+            busy += n;
+            taskEXIT_CRITICAL();
+        }
+
+        static uint32_t last_report = 0;
+
+        if (HAL_GetTick() - last_report >= 10000u) {
+            last_report = HAL_GetTick();
+            report_requested = 1;
+        }
+
+        if (report_requested) {
+            report_requested = 0;
+            report();
+
+            printf("QUEUE|waiting=%lu|free=%lu|bounce=%lu|lost=%lu\r\n",
+                (unsigned long)uxQueueMessagesWaiting(buttonQueue),
+                (unsigned long)uxQueueSpacesAvailable(buttonQueue),
+                (unsigned long)bounce_filtered,
+                (unsigned long)dropped);
+
+            printf("INVALID_SAMPLES=%lu\r\n", (unsigned long)invalid_samples);
+            printf("TIMER|corrections=%lu\r\n", (unsigned long)timer_corrections);
+            printf("RTOS|heap_free=%lu|min_heap=%lu\r\n",
+                (unsigned long)xPortGetFreeHeapSize(),
+                (unsigned long)xPortGetMinimumEverFreeHeapSize());
+
+            printf("STACK_FREE_BYTES|ADC=%lu|Button=%lu|Command=%lu|UART=%lu\r\n",
+                (unsigned long)uxTaskGetStackHighWaterMark(adcTaskHandle)*4,
+                (unsigned long)uxTaskGetStackHighWaterMark(buttonTaskHandle)*4,
+                (unsigned long)uxTaskGetStackHighWaterMark(commandTaskHandle)*4,
+                (unsigned long)uxTaskGetStackHighWaterMark(uartTaskHandle)*4);
+        }
+
+        if (!auto_done && now_us()-start_us >= 60000000u) {
+            report();
+
+            if (scenario < 3) {
+                taskENTER_CRITICAL();
+                scenario++;
+                reset_stats();
+                taskEXIT_CRITICAL();
+
+                printf("\r\n=== START S%u ===\r\n", scenario);
+            } else {
+                auto_done = 1;
+                scenario = 1;
+                taskENTER_CRITICAL();
+                reset_stats();
+                taskEXIT_CRITICAL();
+                printf("\r\n=== ALL TESTS COMPLETE ===\r\n");
+            }
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
+void vApplicationMallocFailedHook(void)
+{
+    Error_Handler();
+}
+
+void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
+{
+    (void)task;
+    (void)name;
+    Error_Handler();
+}
+
+
 int main(void)
 {
 
@@ -232,74 +532,31 @@ int main(void)
   printf("Smart Light Monitor v2.0\r\n");
   printf("Mode: AUTO\r\n");
   printf("SELFTEST|ADC=%s|PWM=STARTED|UART=OK|BUTTON=READY\r\n", light_adc_read(&hadc1, &adc) ? "OK" : "FAIL");
-  perf_init(); ready=1; memset(payload,'X',sizeof payload); payload[sizeof payload-1]='\n';
+  perf_init(); ready=0; memset(payload,'X',sizeof payload); payload[sizeof payload-1]='\n';
   reset_stats(); last_tick = HAL_GetTick();
-  printf("LAB3: 1/2/3 scenario, p stats, +/- load\r\n");
+  printf("LAB4: 1/2/3 scenario, p stats, +/- load\r\n");
 
 /* USER CODE END BSP */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  while (1)
-  {
 
-    uint32_t loop=now_us(), t, n;
-    uint32_t irq=__get_PRIMASK(); __disable_irq();
-    uint8_t got=pending; uint32_t ev=event_us; pending=0; __set_PRIMASK(irq);
-    if(got) {
-        t=now_us();
-        if(!seen_btn || light_button_ready(HAL_GetTick(),last_btn)) {
-            seen_btn=1; last_btn=HAL_GetTick(); accepted++;
-            GPIOB->BSRR=GPIO_PIN_5; add(4,t-ev);
-            mode=!mode; __HAL_TIM_SET_COMPARE(&htim3,TIM_CHANNEL_1,light_duty(adc,mode));
-            if(mode) BSP_LED_On(LED_GREEN); else BSP_LED_Off(LED_GREEN);
-            GPIOB->BSRR=(uint32_t)GPIO_PIN_5<<16;
-        } else rejected++;
-        n=now_us()-t; add(1,n); busy+=n;
-    }
-    t=now_us();
-    if(t-last_adc>=20000u) {
-        uint32_t dt=t-last_adc; add(5,dt); missed+=dt/20000u-1u; last_adc=t;
-        if(light_adc_read(&hadc1,&adc)) __HAL_TIM_SET_COMPARE(&htim3,TIM_CHANNEL_1,light_duty(adc,mode)); else adc_errors++;
-        n=now_us()-t; add(0,n); busy+=n;
-    }
-    t=now_us();
-    if(HAL_GetTick()-last_tick>=1000u) {
-        last_tick=HAL_GetTick();
-        printf("Tick: %lu | Mode: %s | ADC: %lu | PWM: %lu%%\r\n",(unsigned long)++ticks,mode?"MANUAL":"AUTO",(unsigned long)adc,(unsigned long)(light_duty(adc,mode)/10));
-        n=now_us()-t; add(2,n); busy+=n;
-    }
-    t=now_us();
-    if(scenario==3 && t-last_long>=500000u) {
-        last_long=t; HAL_UART_Transmit(&hcom_uart[COM1],(uint8_t*)payload,long_bytes,200);
-        n=now_us()-t; add(2,n); busy+=n;
-    }
-    if(USART2->ISR & USART_ISR_ORE) {rx_overrun++; USART2->ICR=USART_ICR_ORECF;}
-    if(USART2->ISR & USART_ISR_RXNE_RXFNE) {
-        char c=(char)USART2->RDR;
-        if(c>='1' && c<='3') {scenario=(uint8_t)(c-'0'); reset_stats(); printf("SCENARIO %u\r\n",scenario);}
-        else if(c=='p') report();
-        else if(c=='-' && long_bytes>128) long_bytes/=2;
-        else if(c=='+' && long_bytes<1024) long_bytes*=2;
-    }
+  printf("LAB4: FreeRTOS V11.1.0\r\n");
 
-    add(3,now_us()-loop);
+  buttonQueue = xQueueCreate(32, sizeof(uint32_t));
 
-    static uint8_t auto_done = 0;
-    if (!auto_done && now_us()-start_us >= 60000000u) {
-        report();
-        if (scenario < 3) {
-            scenario++;
-            printf("\r\n=== START S%u ===\r\n", scenario);
-            reset_stats();
-        } else {
-            auto_done = 1;
-            scenario = 1;
-            printf("\r\n=== ALL TESTS COMPLETE ===\r\n");
-        }
-    }
+  if (buttonQueue == NULL)
+      Error_Handler();
 
-  }
+  if (xTaskCreate(ButtonTask, "Button", 96, NULL, 4, &buttonTaskHandle) != pdPASS ||
+      xTaskCreate(ADCTask, "ADC", 96, NULL, 3, &adcTaskHandle) != pdPASS ||
+      xTaskCreate(CommandTask, "Command", 96, NULL, 2, &commandTaskHandle) != pdPASS ||
+      xTaskCreate(UARTTask, "UART", 320, NULL, 1, &uartTaskHandle) != pdPASS)
+      Error_Handler();
+
+  vTaskStartScheduler();
+  Error_Handler();
+  
   /* USER CODE END 3 */
 }
 
@@ -481,7 +738,26 @@ void BSP_PB_Callback(Button_TypeDef Button)
 {
   if (Button == BUTTON_USER)
   {
-    if(ready) { if(pending) dropped++; else {event_us=now_us(); pending=1;} }
+    if (ready && buttonQueue) {
+      uint32_t stamp = now_us();
+
+      if (isr_seen && stamp - last_isr_us < 20000u) {
+          bounce_filtered++;
+          return;
+      }
+
+      isr_seen = 1;
+      last_isr_us = stamp;
+
+      BaseType_t wake = pdFALSE;
+
+      if (xQueueSendFromISR(
+          buttonQueue, &stamp, &wake) != pdPASS) {
+          dropped++;
+      }
+
+      portYIELD_FROM_ISR(wake);
+    }
   }
 }
 
