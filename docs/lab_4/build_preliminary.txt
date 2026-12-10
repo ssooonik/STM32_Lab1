@@ -1,0 +1,13 @@
+arm-none-eabi-gcc -c -mcpu=cortex-m0plus -mthumb   -DUSE_NUCLEO_64 -DUSE_HAL_DRIVER -DSTM32C031xx -ICore/Inc -IDrivers/STM32C0xx_HAL_Driver/Inc -IDrivers/STM32C0xx_HAL_Driver/Inc/Legacy -IDrivers/BSP/STM32C0xx_Nucleo -IDrivers/CMSIS/Device/ST/STM32C0xx/Include -IDrivers/CMSIS/Include -IMiddlewares/FreeRTOS/include -IMiddlewares/FreeRTOS/portable/GCC/ARM_CM0 -Og -Wall -Wextra -fstack-usage -fdata-sections -ffunction-sections -g -gdwarf-2 -MMD -MP -MF"build/main.d" -Wa,-a,-ad,-alms=build/main.lst Core/Src/main.c -o build/main.o
+Core/Src/main.c:614:13: warning: 'MX_I2C1_Init' defined but not used [-Wunused-function]
+  614 | static void MX_I2C1_Init(void)
+      |             ^~~~~~~~~~~~
+arm-none-eabi-gcc build/main.o build/light_logic.o build/light_adc.o build/stm32c0xx_it.o build/stm32c0xx_hal_msp.o build/stm32c0xx_nucleo.o build/stm32c0xx_hal_usart_ex.o build/stm32c0xx_hal.o build/stm32c0xx_hal_adc.o build/stm32c0xx_hal_adc_ex.o build/stm32c0xx_hal_dma.o build/stm32c0xx_hal_dma_ex.o build/stm32c0xx_hal_rcc.o build/stm32c0xx_hal_rcc_ex.o build/stm32c0xx_hal_flash.o build/stm32c0xx_hal_flash_ex.o build/stm32c0xx_hal_gpio.o build/stm32c0xx_hal_pwr.o build/stm32c0xx_hal_pwr_ex.o build/stm32c0xx_hal_cortex.o build/stm32c0xx_hal_exti.o build/stm32c0xx_hal_i2c.o build/stm32c0xx_hal_i2c_ex.o build/stm32c0xx_hal_tim.o build/stm32c0xx_hal_tim_ex.o build/stm32c0xx_hal_usart.o build/stm32c0xx_hal_uart_ex.o build/stm32c0xx_hal_uart.o build/system_stm32c0xx.o build/sysmem.o build/syscalls.o build/tasks.o build/queue.o build/list.o build/port.o build/portasm.o build/heap_4.o build/startup_stm32c031xx.o  -mcpu=cortex-m0plus -mthumb   -specs=nano.specs -TSTM32C031xx_FLASH.ld  -lc -lm -lnosys  -Wl,-Map=build/firmware_c0.map,--cref -Wl,--gc-sections -Wl,--print-memory-usage -o build/firmware_c0.elf
+Memory region         Used Size  Region Size  %age Used
+             RAM:        9064 B        12 KB     73.76%
+           FLASH:       21888 B        32 KB     66.80%
+arm-none-eabi-size build/firmware_c0.elf
+   text	   data	    bss	    dec	    hex	filename
+  21768	    120	   8944	  30832	   7870	build/firmware_c0.elf
+arm-none-eabi-objcopy -O ihex build/firmware_c0.elf build/firmware_c0.hex
+arm-none-eabi-objcopy -O binary -S build/firmware_c0.elf build/firmware_c0.bin	
