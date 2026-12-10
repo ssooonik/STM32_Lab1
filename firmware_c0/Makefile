@@ -194,7 +194,6 @@ C_SOURCES += $(FREERTOS_DIR)/queue.c
 C_SOURCES += $(FREERTOS_DIR)/list.c
 C_SOURCES += $(FREERTOS_DIR)/portable/GCC/ARM_CM0/port.c
 C_SOURCES += $(FREERTOS_DIR)/portable/GCC/ARM_CM0/portasm.c
-C_SOURCES += $(FREERTOS_DIR)/portable/MemMang/heap_4.c
 
 C_INCLUDES += -I$(FREERTOS_DIR)/include
 C_INCLUDES += -I$(FREERTOS_DIR)/portable/GCC/ARM_CM0
