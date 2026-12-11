@@ -186,6 +186,10 @@ C_SOURCES += $(QPC_DIR)/ports/freertos/qf_port.c
 C_INCLUDES += -I$(QPC_DIR)/include
 C_INCLUDES += -I$(QPC_DIR)/ports/freertos
 
+C_SOURCES += $(QPC_DIR)/src/qf/qf_qact.c
+
+C_SOURCES += $(QPC_DIR)/src/qf/qf_qmact.c
+
 # FreeRTOS V11.1.0
 FREERTOS_DIR = Middlewares/FreeRTOS
 

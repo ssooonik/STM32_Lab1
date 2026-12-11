@@ -20,7 +20,7 @@
 #include "main.h"
 #include "FreeRTOS.h"
 #include "task.h"
-#include "queue.h"
+#include "qpc.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -128,7 +128,7 @@ static void add(unsigned i,uint32_t v) {
     a->sum+=v;
 }
 static volatile uint32_t dropped;
-static QueueHandle_t buttonQueue;
+
 static volatile uint32_t last_isr_us;
 static volatile uint32_t bounce_filtered;
 static volatile uint8_t isr_seen;
@@ -209,270 +209,76 @@ static void light_pwm_init(void)
   */
 
 
-static TaskHandle_t adcTaskHandle;
-static TaskHandle_t buttonTaskHandle;
-static TaskHandle_t commandTaskHandle;
-static TaskHandle_t uartTaskHandle;
 
-static volatile uint8_t report_requested;
-static volatile uint8_t reset_requested;
-static volatile uint8_t auto_done;
-
-static void ButtonTask(void *argument)
-{
-    (void)argument;
-    ready = 1;
-
-    for (;;) {
-        uint32_t ev;
-        BaseType_t got = xQueueReceive(
-            buttonQueue, &ev, pdMS_TO_TICKS(10));
-
-        if (got) {
-            uint32_t t = now_us();
-
-            taskENTER_CRITICAL();
-
-            if (!seen_btn ||
-                light_button_ready(HAL_GetTick(), last_btn)) {
-
-                seen_btn = 1;
-                last_btn = HAL_GetTick();
-                accepted++;
-
-                GPIOB->BSRR = GPIO_PIN_5;
-                add(4, t - ev);
-
-                mode = !mode;
-
-                __HAL_TIM_SET_COMPARE(
-                    &htim3, TIM_CHANNEL_1,
-                    light_duty(adc, mode));
-
-                if (mode)
-                    BSP_LED_On(LED_GREEN);
-                else
-                    BSP_LED_Off(LED_GREEN);
-
-                GPIOB->BSRR =
-                    (uint32_t)GPIO_PIN_5 << 16;
-
-            } else {
-                rejected++;
-            }
-
-            uint32_t n = now_us() - t;
-            add(1, n);
-            busy += n;
-
-            taskEXIT_CRITICAL();
-        }
-
-
-    }
+enum { SAMPLE=Q_USER_SIG, VALUE, BUTTON, POLL, CMD, TX_TICK, FAIL, RECOVER };
+typedef struct { QEvt super; uint32_t value; } Msg;
+typedef struct { QActive super; QTimeEvt timer; uint32_t value; uint8_t mode; } AO;
+static AO sensor, controller, console, tx;
+static QEvtPtr qs[8], qc[16], qk[8], qt[16];
+static StackType_t ss[192], sc[192], sk[128], stx[384];
+static union { Msg msg; void *align; } pool[32];
+static void send(AO *dest, unsigned sig, uint32_t value) {
+    Msg *e = Q_NEW_X(Msg, 0U, sig);
+    if(e) { e->value=value; QACTIVE_POST(&dest->super, &e->super, 0); }
+    else dropped++;
 }
-
-static void ADCTask(void *argument)
-{
-    (void)argument;
-    TickType_t wake = xTaskGetTickCount();
-
-    for (;;) {
-        vTaskDelayUntil(&wake, pdMS_TO_TICKS(20));
-
-        uint32_t t = now_us();
-        uint32_t value;
-        int ok = light_adc_read(&hadc1, &value);
-
-        taskENTER_CRITICAL();
-
-        uint32_t dt = t - last_adc;
-        add(5, dt);
-
-        if (dt >= 40000u)
-            missed += dt / 20000u - 1u;
-
-        last_adc = t;
-
-        if (ok) {
-            adc = value;
-
-            __HAL_TIM_SET_COMPARE(
-                &htim3, TIM_CHANNEL_1,
-                light_duty(adc, mode));
-        } else {
-            adc_errors++;
-        }
-
-        uint32_t n = now_us() - t;
-
-        if (n > 0x7FFFFFFFu) {
-            invalid_samples++;
-        } else {
-            add(0, n);
-            busy += n;
-        }
-
-        taskEXIT_CRITICAL();
-    }
+static QState sensor_ok(AO *me,QEvt const *e);
+static QState sensor_fault(AO *me,QEvt const *e);
+static QState sensor_init(AO *me,QEvt const *e) {
+    (void)e; QTimeEvt_armX(&me->timer,20,20); return Q_TRAN(sensor_ok);
 }
-
-static void CommandTask(void *argument)
-{
-    (void)argument;
-
-    for (;;) {
-        uint32_t t = now_us();
-
-        if (USART2->ISR & USART_ISR_ORE) {
-            rx_overrun++;
-            USART2->ICR = USART_ICR_ORECF;
-        }
-
-        while (USART2->ISR & USART_ISR_RXNE_RXFNE) {
-            char c = (char)USART2->RDR;
-
-            if (c >= '1' && c <= '3') {
-                reset_requested = (uint8_t)(c - '0');
-            } else if (c == 'p') {
-                report_requested = 1;
-            } else if (c == '-' && long_bytes > 128) {
-                long_bytes /= 2;
-            } else if (c == '+' && long_bytes < 1024) {
-                long_bytes *= 2;
-            }
-        }
-
-        taskENTER_CRITICAL();
-        add(3, now_us() - t);
-        taskEXIT_CRITICAL();
-
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
+static int sample(AO *me) {
+    uint32_t t=now_us(), v=0, dt=t-last_adc; last_adc=t;
+    int ok=light_adc_read(&hadc1,&v);
+    taskENTER_CRITICAL(); add(5,dt); if(dt>=40000) missed+=dt/20000-1;
+    add(0,now_us()-t); busy+=now_us()-t; if(!ok) adc_errors++; taskEXIT_CRITICAL();
+    if(ok) { me->value=v; send(&controller,VALUE,v); } return ok;
 }
-
-static void UARTTask(void *argument)
-{
-    (void)argument;
-
-    for (;;) {
-        uint32_t t = now_us();
-
-        if (reset_requested) {
-            taskENTER_CRITICAL();
-            scenario = reset_requested;
-            reset_requested = 0;
-            reset_stats();
-            taskEXIT_CRITICAL();
-
-            printf("SCENARIO %u\r\n", scenario);
-        }
-
-        if (HAL_GetTick() - last_tick >= 1000u) {
-            last_tick = HAL_GetTick();
-
-            uint32_t a = adc;
-            uint8_t m = mode;
-
-            printf("Tick: %lu | Mode: %s | ADC: %lu | PWM: %lu%%\r\n",
-                (unsigned long)++ticks,
-                m ? "MANUAL" : "AUTO",
-                (unsigned long)a,
-                (unsigned long)(light_duty(a,m)/10));
-
-            uint32_t n = now_us() - t;
-
-            taskENTER_CRITICAL();
-            add(2, n);
-            busy += n;
-            taskEXIT_CRITICAL();
-        }
-
-        t = now_us();
-
-        if (scenario == 3 && t - last_long >= 500000u) {
-            last_long = t;
-
-            HAL_UART_Transmit(
-                &hcom_uart[COM1],
-                (uint8_t*)payload,
-                long_bytes, 200);
-
-            uint32_t n = now_us() - t;
-
-            taskENTER_CRITICAL();
-            add(2, n);
-            busy += n;
-            taskEXIT_CRITICAL();
-        }
-
-        static uint32_t last_report = 0;
-
-        if (HAL_GetTick() - last_report >= 10000u) {
-            last_report = HAL_GetTick();
-            report_requested = 1;
-        }
-
-        if (report_requested) {
-            report_requested = 0;
-            report();
-
-            printf("QUEUE|waiting=%lu|free=%lu|bounce=%lu|lost=%lu\r\n",
-                (unsigned long)uxQueueMessagesWaiting(buttonQueue),
-                (unsigned long)uxQueueSpacesAvailable(buttonQueue),
-                (unsigned long)bounce_filtered,
-                (unsigned long)dropped);
-
-            printf("INVALID_SAMPLES=%lu\r\n", (unsigned long)invalid_samples);
-            printf("TIMER|corrections=%lu\r\n", (unsigned long)timer_corrections);
-            printf("RTOS|heap_free=%lu|min_heap=%lu\r\n",
-                (unsigned long)xPortGetFreeHeapSize(),
-                (unsigned long)xPortGetMinimumEverFreeHeapSize());
-
-            printf("STACK_FREE_BYTES|ADC=%lu|Button=%lu|Command=%lu|UART=%lu\r\n",
-                (unsigned long)uxTaskGetStackHighWaterMark(adcTaskHandle)*4,
-                (unsigned long)uxTaskGetStackHighWaterMark(buttonTaskHandle)*4,
-                (unsigned long)uxTaskGetStackHighWaterMark(commandTaskHandle)*4,
-                (unsigned long)uxTaskGetStackHighWaterMark(uartTaskHandle)*4);
-        }
-
-        if (!auto_done && now_us()-start_us >= 60000000u) {
-            report();
-
-            if (scenario < 3) {
-                taskENTER_CRITICAL();
-                scenario++;
-                reset_stats();
-                taskEXIT_CRITICAL();
-
-                printf("\r\n=== START S%u ===\r\n", scenario);
-            } else {
-                auto_done = 1;
-                scenario = 1;
-                taskENTER_CRITICAL();
-                reset_stats();
-                taskEXIT_CRITICAL();
-                printf("\r\n=== ALL TESTS COMPLETE ===\r\n");
-            }
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
+static QState sensor_ok(AO *me,QEvt const *e) {
+    switch(e->sig) { case SAMPLE: if(!sample(me)) {send(&tx,FAIL,0); return Q_TRAN(sensor_fault);} return Q_HANDLED(); default:return Q_SUPER(QHsm_top); }
 }
-
-void vApplicationMallocFailedHook(void)
-{
-    Error_Handler();
+static QState sensor_fault(AO *me,QEvt const *e) {
+    switch(e->sig) {case SAMPLE: if(sample(me)){send(&tx,RECOVER,0);return Q_TRAN(sensor_ok);} return Q_HANDLED(); default:return Q_SUPER(QHsm_top);}
 }
-
-void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
-{
-    (void)task;
-    (void)name;
-    Error_Handler();
+static QState ctl_parent(AO *me,QEvt const *e);
+static QState ctl_auto(AO *me,QEvt const *e);
+static QState ctl_manual(AO *me,QEvt const *e);
+static void pwm(AO *me) { __HAL_TIM_SET_COMPARE(&htim3,TIM_CHANNEL_1,light_duty(me->value,me->mode)); }
+static QState ctl_init(AO *me,QEvt const *e) {(void)e;return Q_TRAN(ctl_auto);}
+static int button(AO *me,QEvt const *e) {
+    (void)me; uint32_t t=now_us(); if(seen_btn && !light_button_ready(HAL_GetTick(),last_btn)){rejected++;return 0;}
+    seen_btn=1;last_btn=HAL_GetTick();accepted++; GPIOB->BSRR=GPIO_PIN_5;
+    add(4,t-((Msg const*)e)->value); add(1,now_us()-t); GPIOB->BSRR=(uint32_t)GPIO_PIN_5<<16;return 1;
 }
-
-
+static QState ctl_parent(AO *me,QEvt const *e) {
+    switch(e->sig){case VALUE:me->value=((Msg const*)e)->value;pwm(me);send(&tx,VALUE,me->value|(uint32_t)me->mode<<16);return Q_HANDLED();default:return Q_SUPER(QHsm_top);}
+}
+static QState ctl_auto(AO *me,QEvt const *e){switch(e->sig){case Q_ENTRY_SIG:me->mode=0;BSP_LED_Off(LED_GREEN);pwm(me);return Q_HANDLED();case BUTTON:if(button(me,e))return Q_TRAN(ctl_manual);return Q_HANDLED();default:return Q_SUPER(ctl_parent);}}
+static QState ctl_manual(AO *me,QEvt const *e){switch(e->sig){case Q_ENTRY_SIG:me->mode=1;BSP_LED_On(LED_GREEN);pwm(me);return Q_HANDLED();case BUTTON:if(button(me,e))return Q_TRAN(ctl_auto);return Q_HANDLED();default:return Q_SUPER(ctl_parent);}}
+static QState console_idle(AO *me,QEvt const *e);
+static QState console_read(AO *me,QEvt const *e);
+static QState console_init(AO *me,QEvt const *e){(void)e;QTimeEvt_armX(&me->timer,1,1);return Q_TRAN(console_idle);}
+static QState console_idle(AO *me,QEvt const *e){if(e->sig==POLL && (USART2->ISR & USART_ISR_RXNE_RXFNE)){send(me,CMD,USART2->RDR);return Q_TRAN(console_read);}return e->sig==POLL?Q_HANDLED():Q_SUPER(QHsm_top);}
+static QState console_read(AO *me,QEvt const *e){if(e->sig==CMD){send(&tx,CMD,((Msg const*)e)->value);return Q_TRAN(console_idle);}return Q_SUPER(QHsm_top);}
+static QState tx_idle(AO *me,QEvt const *e);
+static QState tx_busy(AO *me,QEvt const *e);
+static QState tx_parent(AO *me,QEvt const *e);
+static uint32_t tx_pos,tx_start;
+static QState tx_init(AO *me,QEvt const *e){(void)e;QTimeEvt_armX(&me->timer,1,1);return Q_TRAN(tx_idle);}
+static void status(void){report();printf("TASKS|Sensor=%lu|Controller=%lu|Console=%lu|Transmitter=%lu\r\n",(unsigned long)uxTaskGetStackHighWaterMark(sensor.super.thread)*4,(unsigned long)uxTaskGetStackHighWaterMark(controller.super.thread)*4,(unsigned long)uxTaskGetStackHighWaterMark(console.super.thread)*4,(unsigned long)uxTaskGetStackHighWaterMark(tx.super.thread)*4);printf("QSTAT|pool_free=%u|pool_min=%u\r\n",QF_getPoolFree(1),QF_getPoolMin(1));}
+static QState tx_parent(AO *me,QEvt const *e){switch(e->sig){case VALUE:me->value=((Msg const*)e)->value&65535;me->mode=((Msg const*)e)->value>>16;return Q_HANDLED();case CMD:{unsigned c=((Msg const*)e)->value;if(c>='1'&&c<='3'){scenario=c-'0';reset_stats();printf("SCENARIO %u\r\n",scenario);}else if(c=='p'||c=='T'||c=='Q')status();else if(c=='+'&&long_bytes<1024)long_bytes*=2;else if(c=='-'&&long_bytes>128)long_bytes/=2;return Q_HANDLED();}case FAIL:printf("SENSOR FAIL\r\n");return Q_HANDLED();case RECOVER:printf("SENSOR RECOVER\r\n");return Q_HANDLED();default:return Q_SUPER(QHsm_top);}}
+static QState tx_idle(AO *me,QEvt const *e){static uint32_t lr; if(e->sig==TX_TICK){uint32_t t=now_us();if(HAL_GetTick()-last_tick>=1000){last_tick=HAL_GetTick();printf("Tick: %lu | Mode: %s | ADC: %lu | PWM: %lu%%\r\n",(unsigned long)++ticks,me->mode?"MANUAL":"AUTO",(unsigned long)me->value,(unsigned long)(light_duty(me->value,me->mode)/10));}if(HAL_GetTick()-lr>=10000){lr=HAL_GetTick();status();}if(t-start_us>=60000000){status();scenario=scenario%3+1;reset_stats();printf("=== START S%u ===\r\n",scenario);}if(scenario==3&&t-last_long>=500000){last_long=t;tx_pos=0;tx_start=t;return Q_TRAN(tx_busy);}return Q_HANDLED();}return Q_SUPER(tx_parent);}
+static QState tx_busy(AO *me,QEvt const *e){if(e->sig==TX_TICK){if(USART2->ISR & USART_ISR_TXE_TXFNF){USART2->TDR=(tx_pos+1==long_bytes)?'\n':'X';if(++tx_pos>=long_bytes){add(2,now_us()-tx_start);return Q_TRAN(tx_idle);}}return Q_HANDLED();}return Q_SUPER(tx_parent);}
+void QF_onStartup(void) {ready=1;}
+void QF_onCleanup(void) {}
+void Q_onError(char const * const module,int_t const id){(void)module;(void)id;Error_Handler();for(;;){}}
+void vApplicationGetIdleTaskMemory(StaticTask_t **t,StackType_t **s,uint32_t *n){static StaticTask_t idle;static StackType_t stack[configMINIMAL_STACK_SIZE];*t=&idle;*s=stack;*n=configMINIMAL_STACK_SIZE;}
+void vApplicationTickHook(void){BaseType_t wake=pdFALSE;QTIMEEVT_TICK_FROM_ISR(0,&wake,0);portYIELD_FROM_ISR(wake);}
+void vApplicationStackOverflowHook(TaskHandle_t task,char *name){(void)task;(void)name;Error_Handler();}
+static void start_ao(void){QF_init();QF_poolInit(pool,sizeof pool,sizeof(Msg));
+QActive_ctor(&sensor.super,Q_STATE_CAST(sensor_init));QActive_ctor(&controller.super,Q_STATE_CAST(ctl_init));QActive_ctor(&console.super,Q_STATE_CAST(console_init));QActive_ctor(&tx.super,Q_STATE_CAST(tx_init));
+QTimeEvt_ctorX(&sensor.timer,&sensor.super,SAMPLE,0);QTimeEvt_ctorX(&console.timer,&console.super,POLL,0);QTimeEvt_ctorX(&tx.timer,&tx.super,TX_TICK,0);
+QActive_start(&controller.super,4,qc,16,sc,sizeof sc,0);QActive_start(&sensor.super,3,qs,8,ss,sizeof ss,0);QActive_start(&console.super,2,qk,8,sk,sizeof sk,0);QActive_start(&tx.super,1,qt,16,stx,sizeof stx,0);QF_run();}
 int main(void)
 {
 
@@ -534,27 +340,14 @@ int main(void)
   printf("SELFTEST|ADC=%s|PWM=STARTED|UART=OK|BUTTON=READY\r\n", light_adc_read(&hadc1, &adc) ? "OK" : "FAIL");
   perf_init(); ready=0; memset(payload,'X',sizeof payload); payload[sizeof payload-1]='\n';
   reset_stats(); last_tick = HAL_GetTick();
-  printf("LAB4: 1/2/3 scenario, p stats, +/- load\r\n");
+  printf("LAB5: QP/C 8.1.6 | 1/2/3 scenario, p stats, +/- load\r\n");
 
 /* USER CODE END BSP */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
 
-  printf("LAB4: FreeRTOS V11.1.0\r\n");
-
-  buttonQueue = xQueueCreate(32, sizeof(uint32_t));
-
-  if (buttonQueue == NULL)
-      Error_Handler();
-
-  if (xTaskCreate(ButtonTask, "Button", 96, NULL, 4, &buttonTaskHandle) != pdPASS ||
-      xTaskCreate(ADCTask, "ADC", 96, NULL, 3, &adcTaskHandle) != pdPASS ||
-      xTaskCreate(CommandTask, "Command", 96, NULL, 2, &commandTaskHandle) != pdPASS ||
-      xTaskCreate(UARTTask, "UART", 320, NULL, 1, &uartTaskHandle) != pdPASS)
-      Error_Handler();
-
-  vTaskStartScheduler();
+  start_ao();
   Error_Handler();
   
   /* USER CODE END 3 */
@@ -738,26 +531,8 @@ void BSP_PB_Callback(Button_TypeDef Button)
 {
   if (Button == BUTTON_USER)
   {
-    if (ready && buttonQueue) {
-      uint32_t stamp = now_us();
+    if(ready){uint32_t stamp=now_us();if(isr_seen && stamp-last_isr_us<20000){bounce_filtered++;return;}isr_seen=1;last_isr_us=stamp;BaseType_t wake=pdFALSE;Msg *e;Q_NEW_X_FROM_ISR(e,Msg,0,BUTTON);if(e){e->value=stamp;if(!QACTIVE_POST_X_FROM_ISR(&controller.super,&e->super,0,&wake,0))dropped++;}else dropped++;portYIELD_FROM_ISR(wake);}
 
-      if (isr_seen && stamp - last_isr_us < 20000u) {
-          bounce_filtered++;
-          return;
-      }
-
-      isr_seen = 1;
-      last_isr_us = stamp;
-
-      BaseType_t wake = pdFALSE;
-
-      if (xQueueSendFromISR(
-          buttonQueue, &stamp, &wake) != pdPASS) {
-          dropped++;
-      }
-
-      portYIELD_FROM_ISR(wake);
-    }
   }
 }
 
@@ -793,22 +568,3 @@ void assert_failed(uint8_t *file, uint32_t line)
 #endif /* USE_FULL_ASSERT */
 
 
-/* LAB5 FREERTOS HOOKS */
-
-void vApplicationGetIdleTaskMemory(
-    StaticTask_t **ppxIdleTaskTCBBuffer,
-    StackType_t **ppxIdleTaskStackBuffer,
-    uint32_t *pulIdleTaskStackSize)
-{
-    static StaticTask_t idleTCB;
-    static StackType_t idleStack[configMINIMAL_STACK_SIZE];
-
-    *ppxIdleTaskTCBBuffer = &idleTCB;
-    *ppxIdleTaskStackBuffer = idleStack;
-    *pulIdleTaskStackSize = configMINIMAL_STACK_SIZE;
-}
-
-void vApplicationTickHook(void)
-{
-    /* QP/C tick integration follows in Lab5. */
-}
