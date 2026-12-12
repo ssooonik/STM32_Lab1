@@ -264,11 +264,30 @@ static QState tx_idle(AO *me,QEvt const *e);
 static QState tx_busy(AO *me,QEvt const *e);
 static QState tx_parent(AO *me,QEvt const *e);
 static uint32_t tx_pos,tx_start;
-static QState tx_init(AO *me,QEvt const *e){(void)e;QTimeEvt_armX(&me->timer,1,1);return Q_TRAN(tx_idle);}
+static QState tx_init(AO *me,QEvt const *e){(void)e;QTimeEvt_armX(&me->timer,50,50);return Q_TRAN(tx_idle);}
 static void status(void){report();printf("TASKS|Sensor=%lu|Controller=%lu|Console=%lu|Transmitter=%lu\r\n",(unsigned long)uxTaskGetStackHighWaterMark(sensor.super.thread)*4,(unsigned long)uxTaskGetStackHighWaterMark(controller.super.thread)*4,(unsigned long)uxTaskGetStackHighWaterMark(console.super.thread)*4,(unsigned long)uxTaskGetStackHighWaterMark(tx.super.thread)*4);printf("QSTAT|pool_free=%u|pool_min=%u\r\n",QF_getPoolFree(1),QF_getPoolMin(1));}
 static QState tx_parent(AO *me,QEvt const *e){switch(e->sig){case VALUE:me->value=((Msg const*)e)->value&65535;me->mode=((Msg const*)e)->value>>16;return Q_HANDLED();case CMD:{unsigned c=((Msg const*)e)->value;if(c>='1'&&c<='3'){scenario=c-'0';reset_stats();printf("SCENARIO %u\r\n",scenario);}else if(c=='p'||c=='T'||c=='Q')status();else if(c=='+'&&long_bytes<1024)long_bytes*=2;else if(c=='-'&&long_bytes>128)long_bytes/=2;return Q_HANDLED();}case FAIL:printf("SENSOR FAIL\r\n");return Q_HANDLED();case RECOVER:printf("SENSOR RECOVER\r\n");return Q_HANDLED();default:return Q_SUPER(QHsm_top);}}
 static QState tx_idle(AO *me,QEvt const *e){static uint32_t lr; if(e->sig==TX_TICK){uint32_t t=now_us();if(HAL_GetTick()-last_tick>=1000){last_tick=HAL_GetTick();printf("Tick: %lu | Mode: %s | ADC: %lu | PWM: %lu%%\r\n",(unsigned long)++ticks,me->mode?"MANUAL":"AUTO",(unsigned long)me->value,(unsigned long)(light_duty(me->value,me->mode)/10));}if(HAL_GetTick()-lr>=10000){lr=HAL_GetTick();status();}if(t-start_us>=60000000){status();scenario=scenario%3+1;reset_stats();printf("=== START S%u ===\r\n",scenario);}if(scenario==3&&t-last_long>=500000){last_long=t;tx_pos=0;tx_start=t;return Q_TRAN(tx_busy);}return Q_HANDLED();}return Q_SUPER(tx_parent);}
-static QState tx_busy(AO *me,QEvt const *e){if(e->sig==TX_TICK){if(USART2->ISR & USART_ISR_TXE_TXFNF){USART2->TDR=(tx_pos+1==long_bytes)?'\n':'X';if(++tx_pos>=long_bytes){add(2,now_us()-tx_start);return Q_TRAN(tx_idle);}}return Q_HANDLED();}return Q_SUPER(tx_parent);}
+
+static QState tx_busy(AO *me,QEvt const *e) {
+    if (e->sig == TX_TICK) {
+        unsigned count = 0;
+        while (tx_pos < long_bytes && count < 128U) {
+            if (USART2->ISR & USART_ISR_TXE_TXFNF) {
+                USART2->TDR =
+                    (tx_pos + 1 == long_bytes) ? '\n' : 'X';
+                ++tx_pos;
+                ++count;
+            }
+        }
+        if (tx_pos >= long_bytes) {
+            add(2, now_us() - tx_start);
+            return Q_TRAN(tx_idle);
+        }
+        return Q_HANDLED();
+    }
+    return Q_SUPER(tx_parent);
+}
 void QF_onStartup(void) {ready=1;}
 void QF_onCleanup(void) {}
 void Q_onError(char const * const module,int_t const id){(void)module;(void)id;Error_Handler();for(;;){}}
