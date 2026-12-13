@@ -1,0 +1,1 @@
+digraph G { rankdir=TB; graph [bgcolor="white"]; node [shape=box,style=rounded,fontname="DejaVu Sans",fontsize=11]; edge [fontname="DejaVu Sans",fontsize=10]; init -> OK; OK -> Fault [label="SAMPLE / FAIL"]; Fault -> OK [label="SAMPLE / RECOVER"]; OK -> OK [label="SAMPLE / VALUE"]; Fault -> Fault [label="SAMPLE / retry"]; }

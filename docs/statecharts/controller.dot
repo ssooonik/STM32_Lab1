@@ -1,0 +1,1 @@
+digraph G { rankdir=TB; graph [bgcolor="white"]; node [shape=box,style=rounded,fontname="DejaVu Sans",fontsize=11]; edge [fontname="DejaVu Sans",fontsize=10]; init -> AUTO; subgraph cluster_parent {label="ctl_parent: VALUE / PWM, VALUE to TX"; AUTO -> MANUAL [label="BUTTON accepted"]; MANUAL -> AUTO [label="BUTTON accepted"]; } }

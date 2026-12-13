@@ -1,0 +1,1 @@
+digraph G { rankdir=TB; graph [bgcolor="white"]; node [shape=box,style=rounded,fontname="DejaVu Sans",fontsize=11]; edge [fontname="DejaVu Sans",fontsize=10]; init -> Idle; Idle -> Read [label="POLL / RX ready, CMD self"]; Read -> Idle [label="CMD / forward to TX"]; }

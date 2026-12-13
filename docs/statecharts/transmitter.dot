@@ -1,0 +1,1 @@
+digraph G { rankdir=TB; graph [bgcolor="white"]; node [shape=box,style=rounded,fontname="DejaVu Sans",fontsize=11]; edge [fontname="DejaVu Sans",fontsize=10]; init -> Idle; subgraph cluster_parent {label="tx_parent: VALUE, CMD, FAIL, RECOVER"; Idle -> Busy [label="S3 / TX_TICK"]; Busy -> Idle [label="payload complete"]; Busy -> Busy [label="TX_TICK / chunk"]; } }
